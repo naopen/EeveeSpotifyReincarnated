@@ -1,18 +1,6 @@
 #!/usr/bin/env bash
-# Local build: inject the tweak (deb) + Pixie download manager into a decrypted
-# Spotify IPA, producing both variants:
-#   patched   -> deb + zxPluginsInject (LC-injected) + Pixie download manager
-#   unpatched -> deb + Pixie download manager (no zxPluginsInject)
-#
-# Mirrors the relevant steps of .github/workflows/buildpatched.yml and
-# buildnopatch.yml, plus the Pixie packaging from native-downloads.yml.
-#
-# Usage:
-#   ./Scripts/build-injected-ipa.sh /path/to/Spotify-vanilla.ipa [patched|unpatched]
-# Default variant: patched.
-#
-# Requires: THEOS, theos, cyan (pyzule-rw), ipapatch, dpkg, ldid, plutil,
-#           ffmpeg not required here.
+# Local build: inject the tweak (deb) + Pixie download manager into a decrypted Spotify IPA, producing both
+# variants: patched -> deb + zxPluginsInject.
 
 set -euo pipefail
 
@@ -54,27 +42,27 @@ FRAMEWORK_SRC=$(find "$DEB_EXTRACT" -type d -name 'EeveeSwiftProtobuf.framework'
 
 add_pixie() {
     # $1 = IPA path (deb-injected). Adds the Pixie companion and verifies it.
-    # Mirrors .github/workflows: Pixie only supports Spotify 9.2.0 and 9.2.2;
-    # for any other version, package the offline lyrics viewer instead.
-    case "$SPOT_VERSION" in
-        9.2.0|9.2.2) ;;
-        *)
-            echo "::warning::Pixie download manager supports Spotify 9.2.0 and 9.2.2 only (this IPA is $SPOT_VERSION); packaging lyrics viewer instead."
-            python3 NativeDownloads/tools/package_lyrics_viewer.py "$1" --output "${1}.lyrics.ipa"
-            mv -f "${1}.lyrics.ipa" "$1"
-            return 0 ;;
-    esac
-    export PIXIE_TARGET="targets/spotify-$SPOT_VERSION.json"
-    python3 NativeDownloads/tools/port/regenerate_headers.py
-    python3 NativeDownloads/tools/validate_eevee_9192.py
+    local target_profile="NativeDownloads/targets/spotify-$SPOT_VERSION.json"
     PIXIE_OUT="$(dirname "$1")/$(basename "$1").pixie.ipa"
     # The builder refuses to overwrite, and keeps a .relink-sources sidecar whose
     # mkdir is not idempotent, so clear both from an earlier run.
     rm -f "$PIXIE_OUT"
     rm -rf "${PIXIE_OUT%.ipa}.relink-sources"
-    python3 NativeDownloads/tools/build_eevee_9192.py "$1" --eevee-dylib "$DYLIB_SRC" --output "$PIXIE_OUT" >/dev/null
+    if [ -f "$target_profile" ]; then
+        export PIXIE_TARGET="targets/spotify-$SPOT_VERSION.json"
+        python3 NativeDownloads/tools/port/regenerate_headers.py
+        python3 NativeDownloads/tools/validate_eevee_9192.py
+        python3 NativeDownloads/tools/build_eevee_9192.py "$1" --eevee-dylib "$DYLIB_SRC" --output "$PIXIE_OUT" >/dev/null
+    else
+        echo "::notice::No target profile for Spotify $SPOT_VERSION; building Pixie from code shapes only."
+        python3 NativeDownloads/tools/build_eevee_9192.py --generic "$1" --eevee-dylib "$DYLIB_SRC" --output "$PIXIE_OUT" >/dev/null
+    fi
     mv -f "$PIXIE_OUT" "$1"
     unzip -l "$1" | grep 'SpotifyAudioProbe.dylib' >/dev/null || { echo "ERROR: SpotifyAudioProbe.dylib missing from $1"; exit 1; }
+    # Generic (no-profile) build already applies the offline lyrics cache patch,
+    # so package_lyrics_viewer must not run again here (it would fail with
+    # "Native offline lyrics cache branch is already patched").
+    :
 }
 
 
@@ -128,7 +116,7 @@ if [ "$VARIANT" = "patched" ]; then
     # Read the listing into a variable: `unzip | grep -q` makes unzip die on SIGPIPE,
     # which pipefail reports as a failed pipeline.
     LISTING="$(unzip -l "$OUT")"
-    case "$SPOT_VERSION" in 9.2.0|9.2.2) grep -q 'SpotifyAudioProbe.dylib' <<<"$LISTING" || { echo "ERROR: SpotifyAudioProbe.dylib missing"; exit 1; } ;; esac
+    grep -q 'SpotifyAudioProbe.dylib' <<<"$LISTING" || { echo "ERROR: SpotifyAudioProbe.dylib missing"; exit 1; }
     grep -q 'zxPluginsInject' <<<"$LISTING" || { echo "ERROR: patched IPA missing zxPluginsInject"; exit 1; }
     echo "OK: patched -> $OUT"
     ls -lh "$OUT"
@@ -153,7 +141,7 @@ elif [ "$VARIANT" = "unpatched" ]; then
 
     color "6/6  verify (unpatched)"
     LISTING="$(unzip -l "$OUT")"
-    case "$SPOT_VERSION" in 9.2.0|9.2.2) grep -q 'SpotifyAudioProbe.dylib' <<<"$LISTING" || { echo "ERROR: SpotifyAudioProbe.dylib missing"; exit 1; } ;; esac
+    grep -q 'SpotifyAudioProbe.dylib' <<<"$LISTING" || { echo "ERROR: SpotifyAudioProbe.dylib missing"; exit 1; }
     if grep -q 'zxPluginsInject' <<<"$LISTING"; then
         echo "ERROR: unpatched IPA should NOT contain zxPluginsInject"; exit 1
     fi
